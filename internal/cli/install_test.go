@@ -33,7 +33,7 @@ func TestPlanInstallDiscoversKeys(t *testing.T) {
 	tu.GenKey(t, ssh, "id_ed25519", "-t", "ed25519")
 	tu.GenKey(t, ssh, "id_rsa", "-t", "rsa", "-b", "2048")
 	tu.GenKey(t, ssh, "id_ecdsa", "-t", "ecdsa", "-b", "384")
-	plan, err := planInstall(ssh, nil, nil)
+	plan, err := planInstall(ssh, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,17 +49,17 @@ func TestPlanInstallFlagsAndErrors(t *testing.T) {
 	ssh := t.TempDir()
 	custom := tu.GenKey(t, ssh, "work_key", "-t", "ed25519")
 	tu.GenKey(t, ssh, "id_ecdsa", "-t", "ecdsa", "-b", "384")
-	plan, err := planInstall(ssh, nil, []string{custom + ".pub"})
+	plan, err := planInstall(ssh, nil, []string{custom + ".pub"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.legacyKeys) != 1 || plan.legacyKeys[0].Path != custom {
 		t.Errorf("legacy %+v", plan.legacyKeys)
 	}
-	if _, err := planInstall(ssh, nil, nil); err == nil {
+	if _, err := planInstall(ssh, nil, nil, false); err == nil {
 		t.Error("no legacy id_* key: should fail")
 	}
-	if _, err := planInstall(ssh, nil, []string{filepath.Join(ssh, "missing")}); err == nil {
+	if _, err := planInstall(ssh, nil, []string{filepath.Join(ssh, "missing")}, false); err == nil {
 		t.Error("missing key: should fail")
 	}
 }
@@ -120,6 +120,16 @@ func TestInstallStandaloneAddsFlag(t *testing.T) {
 	var out bytes.Buffer
 	printPlan(&out, plan)
 	if !strings.Contains(out.String(), "standalone agent") {
+		t.Errorf("%s", out.String())
+	}
+}
+
+func TestPrintNextStepsWarnsAboutPostQuantum(t *testing.T) {
+	home := t.TempDir()
+	var out bytes.Buffer
+	plan := installPlan{newKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_mldsa44_ed25519", Type: "ssh-mldsa44-ed25519"}}}
+	printNextSteps(&out, service.Paths{Home: home}, plan)
+	if !strings.Contains(out.String(), "OpenSSH 10.6+") {
 		t.Errorf("%s", out.String())
 	}
 }

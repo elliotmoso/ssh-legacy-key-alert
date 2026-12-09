@@ -87,10 +87,29 @@ The same use alerts at most once a minute (`-quiet`).
 | Who signs | the macOS ssh-agent | this program ([x/crypto/ssh/agent](https://pkg.go.dev/golang.org/x/crypto/ssh/agent)) |
 | If the macOS agent restarts | keys are lost until the next login (or `launchctl kickstart`) | not affected |
 | session-bind checks | done by the macOS agent | done by this program, as OpenSSH does |
+| Post-quantum keys (ML-DSA-44 + Ed25519) | no | yes |
 
 In both modes the keys are loaded at login with the macOS `ssh-add`, so keys with a
 passphrase stored in the Keychain work. Switching mode is just running `install`
 again, with or without `-standalone`.
+
+## Post-quantum keys
+
+In standalone mode the agent also holds **ML-DSA-44 + Ed25519** keys
+(`ssh-mldsa44-ed25519`, OpenSSH 10.6 and later), thanks to
+[`golang.org/x/crypto/ssh`](https://pkg.go.dev/golang.org/x/crypto/ssh) built with Go 1.27.
+
+```sh
+ssh-keygen -t mldsa44-ed25519          # OpenSSH 10.6+, e.g. Homebrew's
+ssh-legacy-key-alert install -standalone
+```
+
+The installer finds the key and lists it first, so ssh offers it before your
+other keys. The server needs OpenSSH 10.6 or later too. The ssh that ships with
+macOS cannot read the key file: it prints a warning and moves on to the next key,
+so use a newer client (for example `brew install openssh`) where you want it.
+Post-quantum keys with a passphrase are not loaded at login: add them yourself with
+`SSH_AUTH_SOCK=~/.ssh/legacy-key-alert.sock ssh-add <key>` (OpenSSH 10.6+).
 
 ## How it works
 
@@ -126,7 +145,7 @@ client's user id is checked).
 - Standalone mode does not support FIDO security keys (`sk-*`).
 - Clients older than OpenSSH 8.9 do not say which server they connect to: the
   alert shows "unknown server".
-- The macOS ssh-agent cannot hold post-quantum (ML-DSA) keys; the installer skips them.
+- Proxy mode cannot use post-quantum keys: the macOS ssh-agent cannot hold them.
 
 ## Uninstall
 
@@ -137,6 +156,8 @@ ssh-legacy-key-alert uninstall
 Then remove the `IdentityAgent` line from `~/.ssh/config`.
 
 ## Build from source
+
+Needs Go 1.27 or later (`go.mod` asks for it; older Go downloads it automatically).
 
 ```sh
 go test -race ./...

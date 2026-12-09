@@ -23,10 +23,22 @@ type KeyInfo struct {
 	Legacy bool
 }
 
-// agentTypes are the key types that the macOS ssh-agent can hold.
-var agentTypes = map[string]bool{
+// macOSTypes are the key types that the macOS ssh-agent and ssh-add handle.
+var macOSTypes = map[string]bool{
 	"ssh-rsa": true, "ssh-ed25519": true,
 	"ecdsa-sha2-nistp256": true, "ecdsa-sha2-nistp384": true, "ecdsa-sha2-nistp521": true,
+}
+
+// postQuantumTypes are the post-quantum key types the standalone agent holds
+// (golang.org/x/crypto/ssh built with Go 1.27 or later).
+var postQuantumTypes = map[string]bool{"ssh-mldsa44-ed25519": true}
+
+// MacOSCanHold reports whether the macOS ssh-agent and ssh-add handle the type.
+func MacOSCanHold(keyType string) bool { return macOSTypes[keyType] }
+
+// CanHold reports whether the agent of the given mode can hold the type.
+func CanHold(keyType string, standalone bool) bool {
+	return macOSTypes[keyType] || (standalone && postQuantumTypes[keyType])
 }
 
 // Classify decides whether a key counts as legacy: Ed25519 and ECDSA P-256
@@ -42,6 +54,8 @@ func Classify(blob []byte) (legacy bool, desc string) {
 		return false, "ECDSA P-384"
 	case "ecdsa-sha2-nistp521":
 		return false, "ECDSA P-521"
+	case "ssh-mldsa44-ed25519":
+		return false, "ML-DSA-44 + Ed25519 (post-quantum)"
 	case "ssh-rsa":
 		n := rsaBits(blob)
 		return n < 3072, fmt.Sprintf("RSA %d", n)
@@ -92,10 +106,10 @@ func ReadKeyInfo(priv string) (KeyInfo, error) {
 	return KeyInfo{Path: priv, Type: agentproto.KeyType(blob), Desc: desc, Legacy: legacy}, nil
 }
 
-// Discover finds the key pairs named id_* in dir that the macOS agent can
-// hold. Security keys (sk-*) and other types are reported in skipped.
+// Discover finds the key pairs named id_* in dir that the agent of the given
+// mode can hold. Security keys (sk-*) and other types are reported in skipped.
 // New keys come first, then legacy ones.
-func Discover(dir string) (keys []KeyInfo, skipped []string, err error) {
+func Discover(dir string, standalone bool) (keys []KeyInfo, skipped []string, err error) {
 	pubs, err := filepath.Glob(filepath.Join(dir, "id_*.pub"))
 	if err != nil {
 		return nil, nil, err
@@ -113,17 +127,39 @@ func Discover(dir string) (keys []KeyInfo, skipped []string, err error) {
 			skipped = append(skipped, fmt.Sprintf("%s (%v)", priv, err))
 			continue
 		}
-		if !agentTypes[info.Type] {
-			skipped = append(skipped, fmt.Sprintf("%s (%s: the macOS ssh-agent cannot hold it)", priv, info.Type))
+		if !CanHold(info.Type, standalone) {
+			skipped = append(skipped, fmt.Sprintf("%s (%s)", priv, unsupportedReason(info.Type)))
 			continue
 		}
 		keys = append(keys, info)
 	}
+	// ssh offers keys in IdentityFile order: post-quantum first, then the
+	// other new keys, then legacy ones.
+	rank := func(k KeyInfo) int {
+		switch {
+		case postQuantumTypes[k.Type]:
+			return 0
+		case !k.Legacy:
+			return 1
+		default:
+			return 2
+		}
+	}
 	sort.SliceStable(keys, func(i, j int) bool {
-		if keys[i].Legacy != keys[j].Legacy {
-			return !keys[i].Legacy
+		if rank(keys[i]) != rank(keys[j]) {
+			return rank(keys[i]) < rank(keys[j])
 		}
 		return keys[i].Path < keys[j].Path
 	})
 	return keys, skipped, nil
 }
+
+func unsupportedReason(keyType string) string {
+	if postQuantumTypes[keyType] {
+		return keyType + ": the macOS ssh-agent cannot hold it; use -standalone"
+	}
+	return keyType + ": not supported"
+}
+
+// IsPostQuantum reports whether the key type is post-quantum.
+func IsPostQuantum(keyType string) bool { return postQuantumTypes[keyType] }

@@ -52,7 +52,7 @@ func TestDiscover(t *testing.T) {
 	write("id_pq.pub", "ssh-mldsa44-ed25519 "+tu.B64(pq)+" x\n")
 	write("id_pq", "private")
 
-	keys, skipped, err := sshkeys.Discover(dir)
+	keys, skipped, err := sshkeys.Discover(dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +61,31 @@ func TestDiscover(t *testing.T) {
 	}
 	if len(skipped) != 1 || !strings.Contains(skipped[0], "id_pq") {
 		t.Errorf("skipped %v", skipped)
+	}
+}
+
+func TestPostQuantumKeys(t *testing.T) {
+	dir := t.TempDir()
+	pq := tu.GenPQKey(t, dir, "id_mldsa44_ed25519")
+	tu.GenKey(t, dir, "id_ed25519", "-t", "ed25519")
+	tu.GenKey(t, dir, "id_ecdsa", "-t", "ecdsa", "-b", "384") // sorts before id_mldsa…, yet must come after it
+	info, err := sshkeys.ReadKeyInfo(pq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Legacy || info.Type != "ssh-mldsa44-ed25519" || !strings.Contains(info.Desc, "post-quantum") {
+		t.Errorf("%+v", info)
+	}
+	keys, skipped, err := sshkeys.Discover(dir, true)
+	if err != nil || len(keys) != 3 || keys[0].Path != pq || filepath.Base(keys[1].Path) != "id_ecdsa" || len(skipped) != 0 {
+		t.Errorf("standalone: keys %+v skipped %v err %v", keys, skipped, err)
+	}
+	keys, skipped, err = sshkeys.Discover(dir, false)
+	if err != nil || len(keys) != 2 || len(skipped) != 1 || !strings.Contains(skipped[0], "use -standalone") {
+		t.Errorf("proxy: keys %+v skipped %v err %v", keys, skipped, err)
+	}
+	if !sshkeys.CanHold("ssh-mldsa44-ed25519", true) || sshkeys.CanHold("ssh-mldsa44-ed25519", false) || sshkeys.MacOSCanHold("ssh-mldsa44-ed25519") {
+		t.Error("wrong support matrix for post-quantum keys")
 	}
 }
 

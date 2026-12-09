@@ -35,7 +35,7 @@ func cmdInstall(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan, err := planInstall(filepath.Join(p.Home, ".ssh"), splitList(*newKeys), splitList(*legacyKeys))
+	plan, err := planInstall(filepath.Join(p.Home, ".ssh"), splitList(*newKeys), splitList(*legacyKeys), *standalone)
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,6 @@ func cmdInstall(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan.standalone = *standalone
 	printPlan(out, plan)
 	if err := install(p, plan, self, waitForSocket); err != nil {
 		return err
@@ -54,12 +53,12 @@ func cmdInstall(args []string, out io.Writer) error {
 
 // planInstall picks the keys: those given on the command line, or else the
 // ones found in ~/.ssh, split into new and legacy.
-func planInstall(sshDir string, newFlag, legacyFlag []string) (installPlan, error) {
-	found, skipped, err := sshkeys.Discover(sshDir)
+func planInstall(sshDir string, newFlag, legacyFlag []string, standalone bool) (installPlan, error) {
+	found, skipped, err := sshkeys.Discover(sshDir, standalone)
 	if err != nil {
 		return installPlan{}, err
 	}
-	plan := installPlan{skipped: skipped}
+	plan := installPlan{skipped: skipped, standalone: standalone}
 	if plan.newKeys, err = pickKeys(found, newFlag, false); err != nil {
 		return installPlan{}, err
 	}

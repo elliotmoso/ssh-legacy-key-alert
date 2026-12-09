@@ -75,6 +75,25 @@ func GenKey(t testing.TB, dir, name string, args ...string) string {
 	return path
 }
 
+// GenPQKey creates a post-quantum (ML-DSA-44 + Ed25519) key pair. It skips the
+// test if the ssh-keygen in PATH is older than OpenSSH 10.6.
+func GenPQKey(t testing.TB, dir, name string, extra ...string) string {
+	t.Helper()
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("ssh-keygen not available")
+	}
+	path := filepath.Join(dir, name)
+	args := append([]string{"-q", "-t", "mldsa44-ed25519", "-C", "test", "-f", path}, extra...)
+	if len(extra) == 0 {
+		args = append(args, "-N", "")
+	}
+	if out, err := exec.Command(keygen, args...).CombinedOutput(); err != nil {
+		t.Skipf("ssh-keygen cannot make post-quantum keys (needs OpenSSH 10.6+): %s", out)
+	}
+	return path
+}
+
 // SignCert certifies key with the CA key ca and returns the certificate path.
 func SignCert(t testing.TB, ca, key string, args ...string) string {
 	t.Helper()

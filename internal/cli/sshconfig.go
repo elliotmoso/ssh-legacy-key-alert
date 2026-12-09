@@ -21,6 +21,14 @@ func printNextSteps(w io.Writer, p service.Paths, plan installPlan) {
 		fmt.Fprintf(w, "     IdentityFile %s\n", tildePath(p.Home, k.Path))
 	}
 	fmt.Fprintf(w, "     IdentityAgent %s\n\n", tildePath(p.Home, p.Socket()))
+	for _, k := range plan.newKeys {
+		if sshkeys.IsPostQuantum(k.Type) {
+			fmt.Fprintln(w, "   The post-quantum key needs an OpenSSH 10.6+ client (for example, Homebrew's);")
+			fmt.Fprintln(w, "   the ssh that ships with macOS prints a warning about it and uses the next key.")
+			fmt.Fprintln(w)
+			break
+		}
+	}
 	fmt.Fprintln(w, "2. Remove the IdentityFile lines for the legacy keys. If ssh reads a legacy key")
 	fmt.Fprintln(w, "   from its file, it signs by itself and no alert can be shown.")
 	if lines := legacyIdentityLines(filepath.Join(p.Home, ".ssh", "config"), plan.legacyKeys, p.Home); len(lines) > 0 {
