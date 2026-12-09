@@ -35,6 +35,10 @@ func cmdInstall(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if !service.ProxySupported && !*standalone {
+		fmt.Fprintln(out, "Only standalone mode can be installed on this system: using it.")
+		*standalone = true
+	}
 	plan, err := planInstall(filepath.Join(p.Home, ".ssh"), splitList(*newKeys), splitList(*legacyKeys), *standalone)
 	if err != nil {
 		return err
@@ -97,9 +101,9 @@ func pickKeys(found []sshkeys.KeyInfo, given []string, wantLegacy bool) ([]sshke
 }
 
 func printPlan(w io.Writer, plan installPlan) {
-	mode := "proxy in front of the macOS ssh-agent"
+	mode := "proxy in front of the system ssh-agent"
 	if plan.standalone {
-		mode = "standalone agent (the macOS ssh-agent is not used)"
+		mode = "standalone agent (the system ssh-agent is not used)"
 	}
 	fmt.Fprintf(w, "Mode: %s\n", mode)
 	fmt.Fprintln(w, "Keys loaded into the agent at login:")
@@ -116,7 +120,7 @@ func printPlan(w io.Writer, plan installPlan) {
 
 // install copies the binary, writes the LaunchAgent and starts it.
 func install(p service.Paths, plan installPlan, self string, ready func(string) error) error {
-	for _, dir := range []string{filepath.Dir(p.Binary()), filepath.Dir(p.Plist()), filepath.Dir(p.Log())} {
+	for _, dir := range []string{filepath.Dir(p.Binary()), filepath.Dir(p.ServiceFile()), filepath.Dir(p.Log())} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -132,14 +136,14 @@ func install(p service.Paths, plan installPlan, self string, ready func(string) 
 		args = append(args, "-new", strings.Join(keyPaths(plan.newKeys), ","))
 	}
 	args = append(args, "-legacy", strings.Join(keyPaths(plan.legacyKeys), ","))
-	if err := os.WriteFile(p.Plist(), []byte(service.RenderPlist(args, p.ErrLog())), 0o644); err != nil {
+	if err := os.WriteFile(p.ServiceFile(), []byte(service.Render(p, args)), 0o644); err != nil {
 		return err
 	}
-	if err := service.Start(p.Plist()); err != nil {
+	if err := service.Start(p); err != nil {
 		return err
 	}
 	if err := ready(p.Socket()); err != nil {
-		return fmt.Errorf("%w; see %s", err, p.ErrLog())
+		return fmt.Errorf("%w; %s", err, service.LogHint(p))
 	}
 	return nil
 }

@@ -4,24 +4,27 @@ import (
 	"encoding/xml"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-// Launchctl and Sleep are variables so tests can replace them.
-var (
-	Launchctl = func(args ...string) ([]byte, error) {
-		return exec.Command("/bin/launchctl", args...).CombinedOutput()
-	}
-	Sleep = time.Sleep
-)
+// ProxySupported: on macOS the proxy mode fronts the system ssh-agent, whose
+// socket launchd gives to every login service.
+const ProxySupported = true
 
-// Plist is where the LaunchAgent is written.
-func (p Paths) Plist() string {
+const launchctl = "/bin/launchctl"
+
+func (p Paths) Log() string    { return filepath.Join(p.Home, "Library", "Logs", AppName+".log") }
+func (p Paths) ErrLog() string { return filepath.Join(p.Home, "Library", "Logs", AppName+".err.log") }
+
+// ServiceFile is the LaunchAgent.
+func (p Paths) ServiceFile() string {
 	return filepath.Join(p.Home, "Library", "LaunchAgents", Label+".plist")
 }
+
+// LogHint says where to look when the service does not start.
+func LogHint(p Paths) string { return "see " + p.ErrLog() }
 
 func xmlEscape(s string) string {
 	var b strings.Builder
@@ -29,9 +32,9 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-// RenderPlist builds the LaunchAgent. KeepAlive restarts the agent if it
-// stops; ThrottleInterval avoids a tight restart loop if it cannot start.
-func RenderPlist(args []string, errLog string) string {
+// Render builds the LaunchAgent. KeepAlive restarts the agent if it stops;
+// ThrottleInterval avoids a tight restart loop if it cannot start.
+func Render(p Paths, args []string) string {
 	var items strings.Builder
 	for _, a := range args {
 		fmt.Fprintf(&items, "\n    <string>%s</string>", xmlEscape(a))
@@ -50,7 +53,7 @@ func RenderPlist(args []string, errLog string) string {
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, Label, items.String(), xmlEscape(errLog))
+`, Label, items.String(), xmlEscape(p.ErrLog()))
 }
 
 func target() (domain, service string) {
@@ -61,18 +64,18 @@ func target() (domain, service string) {
 // Start (re)loads the LaunchAgent. bootout returns before the old service has
 // stopped, and bootstrap fails with "5: Input/output error" if it is still
 // there, so wait and retry.
-func Start(plistPath string) error {
+func Start(p Paths) error {
 	domain, svc := target()
-	_, _ = Launchctl("bootout", svc)
+	_, _ = Exec(launchctl, "bootout", svc)
 	for i := 0; i < 50; i++ {
-		if _, err := Launchctl("print", svc); err != nil {
+		if _, err := Exec(launchctl, "print", svc); err != nil {
 			break
 		}
 		Sleep(200 * time.Millisecond)
 	}
 	var last error
 	for i := 0; i < 5; i++ {
-		out, err := Launchctl("bootstrap", domain, plistPath)
+		out, err := Exec(launchctl, "bootstrap", domain, p.ServiceFile())
 		if err == nil {
 			return nil
 		}
@@ -83,15 +86,15 @@ func Start(plistPath string) error {
 }
 
 // Stop unloads the LaunchAgent; it is not an error if it was not loaded.
-func Stop() {
+func Stop(Paths) {
 	_, svc := target()
-	_, _ = Launchctl("bootout", svc)
+	_, _ = Exec(launchctl, "bootout", svc)
 }
 
 // State is launchd's view of the service, such as "running" or "not loaded".
 func State() string {
 	_, svc := target()
-	out, err := Launchctl("print", svc)
+	out, err := Exec(launchctl, "print", svc)
 	if err != nil {
 		return "not loaded"
 	}

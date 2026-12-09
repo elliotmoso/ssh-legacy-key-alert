@@ -14,18 +14,21 @@ import (
 	tu "github.com/elliotmoso/ssh-legacy-key-alert/internal/testutil"
 )
 
-// fakeLaunchctl stands in for launchctl: "print" fails, as if nothing were loaded.
-func fakeLaunchctl(t *testing.T) {
+// fakeServiceManager stands in for launchctl or systemctl: queries fail, as
+// if nothing were loaded, and everything else succeeds.
+func fakeServiceManager(t *testing.T) {
 	t.Helper()
-	origCtl, origSleep := service.Launchctl, service.Sleep
-	service.Launchctl = func(args ...string) ([]byte, error) {
-		if args[0] == "print" {
-			return nil, errors.New("not found")
+	origExec, origSleep := service.Exec, service.Sleep
+	service.Exec = func(_ string, args ...string) ([]byte, error) {
+		for _, a := range args {
+			if a == "print" || a == "is-active" {
+				return nil, errors.New("not found")
+			}
 		}
 		return nil, nil
 	}
 	service.Sleep = func(time.Duration) {}
-	t.Cleanup(func() { service.Launchctl, service.Sleep = origCtl, origSleep })
+	t.Cleanup(func() { service.Exec, service.Sleep = origExec, origSleep })
 }
 
 func TestPlanInstallDiscoversKeys(t *testing.T) {
@@ -75,7 +78,7 @@ func TestInstallWritesServiceAndStartsIt(t *testing.T) {
 		newKeys:    []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ecdsa"}},
 		legacyKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ed25519"}, {Path: home + "/.ssh/id_rsa"}},
 	}
-	fakeLaunchctl(t)
+	fakeServiceManager(t)
 	var readyFor string
 	if err := install(p, plan, self, func(s string) error { readyFor = s; return nil }); err != nil {
 		t.Fatal(err)
@@ -83,14 +86,14 @@ func TestInstallWritesServiceAndStartsIt(t *testing.T) {
 	if st, err := os.Stat(p.Binary()); err != nil || st.Mode().Perm() != 0o755 {
 		t.Errorf("binary: %v %v", st, err)
 	}
-	plist, err := os.ReadFile(p.Plist())
+	unit, err := os.ReadFile(p.ServiceFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"<string>run</string>", "<string>" + home + "/.ssh/id_ecdsa</string>",
-		"<string>" + home + "/.ssh/id_ed25519," + home + "/.ssh/id_rsa</string>"} {
-		if !bytes.Contains(plist, []byte(want)) {
-			t.Errorf("plist lacks %q", want)
+	for _, want := range []string{p.Binary(), "run", home + "/.ssh/id_ecdsa",
+		home + "/.ssh/id_ed25519," + home + "/.ssh/id_rsa"} {
+		if !bytes.Contains(unit, []byte(want)) {
+			t.Errorf("service file lacks %q", want)
 		}
 	}
 	if readyFor != p.Socket() {
@@ -105,17 +108,17 @@ func TestInstallStandaloneAddsFlag(t *testing.T) {
 	if err := os.WriteFile(self, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeLaunchctl(t)
+	fakeServiceManager(t)
 	plan := installPlan{legacyKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ed25519"}}, standalone: true}
 	if err := install(p, plan, self, func(string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	plist, err := os.ReadFile(p.Plist())
+	unit, err := os.ReadFile(p.ServiceFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(plist, []byte("<string>run</string>\n    <string>-standalone</string>")) {
-		t.Errorf("plist lacks -standalone:\n%s", plist)
+	if !bytes.Contains(unit, []byte("-standalone")) {
+		t.Errorf("service file lacks -standalone:\n%s", unit)
 	}
 	var out bytes.Buffer
 	printPlan(&out, plan)

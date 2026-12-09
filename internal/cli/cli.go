@@ -10,7 +10,7 @@ import (
 // Version is set at build time with -ldflags "-X .../internal/cli.Version=vX.Y.Z".
 var Version = "dev"
 
-const usageText = `ssh-legacy-key-alert: a macOS notification whenever a legacy SSH key is used.
+const usageText = `ssh-legacy-key-alert: a desktop notification whenever a legacy SSH key is used.
 
 Usage:
   ssh-legacy-key-alert install [-standalone] [-new keys] [-legacy keys]
@@ -20,8 +20,9 @@ Usage:
   ssh-legacy-key-alert run [flags]                         run in the foreground (what the service does)
   ssh-legacy-key-alert version
 
-By default it is a proxy in front of the macOS ssh-agent; with -standalone it
-is the ssh-agent itself and keeps the keys in memory.
+On macOS it is by default a proxy in front of the system ssh-agent; with
+-standalone (the only mode on Linux) it is the ssh-agent itself and keeps the
+keys in memory.
 
 Keys are comma-separated private key paths. By default install uses the id_*
 keys in ~/.ssh: Ed25519, ECDSA P-256 and RSA under 3072 bits count as legacy.

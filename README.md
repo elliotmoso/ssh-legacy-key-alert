@@ -1,7 +1,7 @@
 # ssh-legacy-key-alert
 
-A macOS notification every time one of your **legacy SSH keys** is used, with the
-server it was used on.
+A desktop notification every time one of your **legacy SSH keys** is used, with
+the server it was used on. macOS and Linux.
 
 Moving to new SSH keys is easy; finding every server that still only accepts the
 old one is not. Keep the old key working, install this, and let it tell you where
@@ -23,7 +23,7 @@ ECDSA P-384, P-521 and RSA of 3072 bits or more count as **new**.
 
 ## Install
 
-macOS only (Apple Silicon and Intel).
+macOS and Linux, on Apple Silicon/ARM64 and Intel/x86-64.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/elliotmoso/ssh-legacy-key-alert/main/install.sh | sh
@@ -34,8 +34,8 @@ The script downloads the latest release, checks its SHA-256 and runs
 
 1. finds your `id_*` keys in `~/.ssh` and sorts them into new and legacy;
 2. copies itself to `~/.local/bin/ssh-legacy-key-alert`;
-3. adds a LaunchAgent that, at every login, loads your keys into the macOS
-   ssh-agent (new ones first) and starts the alert socket in front of it;
+3. adds a login service (a LaunchAgent on macOS, a systemd user service on Linux)
+   that loads your keys, new ones first, and starts the alert socket;
 4. prints the two changes to make in `~/.ssh/config`. It never edits that file.
 
 To choose the keys yourself:
@@ -59,6 +59,19 @@ legacy keys that are offered through the agent. Since ssh tries the keys listed 
 `IdentityFile` first, your new key is always offered before a legacy one, and an
 alert means the server really did not accept the new key.
 
+### Linux
+
+- Only **standalone mode** is installed (see below): the system agent socket varies
+  too much between setups to front it from a service.
+- Keys are read directly by the agent. Keys with a passphrase are skipped at login;
+  add them with `SSH_AUTH_SOCK=~/.ssh/legacy-key-alert.sock ssh-add <key>`.
+- Notifications use `notify-send` (libnotify). Without it, for example on a server,
+  uses are only logged.
+- The log is `~/.local/state/ssh-legacy-key-alert/ssh-legacy-key-alert.log` and the
+  service messages are in `journalctl --user -u ssh-legacy-key-alert`.
+- On a server, `loginctl enable-linger $USER` keeps the service running without an
+  open session.
+
 ## Use
 
 ```sh
@@ -76,12 +89,13 @@ Legacy keys still in use (add your new key on these servers):
       3  id_ed25519 (ssh-ed25519)  root@db2.example.com (forwarded from bastion)
 ```
 
-Every use is logged as one JSON line in `~/Library/Logs/ssh-legacy-key-alert.log`.
+Every use is logged as one JSON line in `~/Library/Logs/ssh-legacy-key-alert.log`
+(macOS) or `~/.local/state/ssh-legacy-key-alert/ssh-legacy-key-alert.log` (Linux).
 The same use alerts at most once a minute (`-quiet`).
 
 ## Modes
 
-| | Proxy (default) | Standalone (`install -standalone`) |
+| | Proxy (macOS default) | Standalone (`install -standalone`; always on Linux) |
 |---|---|---|
 | Who holds the keys | the macOS ssh-agent | this program, in memory |
 | Who signs | the macOS ssh-agent | this program ([x/crypto/ssh/agent](https://pkg.go.dev/golang.org/x/crypto/ssh/agent)) |
@@ -135,8 +149,7 @@ client's user id is checked).
 
 ## Limitations
 
-- **macOS only** for now. Linux support (systemd user service, `notify-send`,
-  `SO_PEERCRED`) would be welcome.
+- Proxy mode is macOS only.
 - Keys that ssh reads from files are invisible to the agent, hence the
   `~/.ssh/config` step above.
 - In proxy mode, if the macOS ssh-agent restarts it forgets the keys. Run
@@ -186,8 +199,9 @@ internal/
   testutil/     helpers shared by the tests (real keys via ssh-keygen, a fake agent)
 ```
 
-Platform-specific code lives in `*_darwin.go` files; a Linux port would add
-`*_linux.go` counterparts (systemd user service, `notify-send`, `SO_PEERCRED`).
+Platform-specific code lives in `*_darwin.go` (LaunchAgent, `osascript`,
+`LOCAL_PEERCRED`, the macOS `ssh-add`) and `*_linux.go` (systemd user service,
+`notify-send`, `SO_PEERCRED`) files.
 
 ## License
 

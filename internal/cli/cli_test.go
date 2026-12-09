@@ -23,12 +23,15 @@ func tempHome(t *testing.T) service.Paths {
 	t.Helper()
 	home := tu.ShortDir(t)
 	t.Setenv("HOME", home)
-	for _, d := range []string{".ssh", "Library/Logs"} {
-		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	p := service.Paths{Home: home}
+	for _, d := range []string{filepath.Join(home, ".ssh"), filepath.Dir(p.Log())} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return service.Paths{Home: home}
+	return p
 }
 
 func TestMainDispatch(t *testing.T) {
@@ -67,7 +70,7 @@ func TestInstallStatusUninstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ssh, "config"), []byte("Host *\n  IdentityFile ~/.ssh/id_ed25519\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeLaunchctl(t)
+	fakeServiceManager(t)
 	// Stand in for the service: something accepting on the socket but never answering.
 	l, err := net.Listen("unix", p.Socket())
 	if err != nil {
@@ -82,7 +85,7 @@ func TestInstallStatusUninstall(t *testing.T) {
 	if !strings.Contains(out.String(), "IdentityFile ~/.ssh/id_ed25519") {
 		t.Errorf("install did not point out the legacy IdentityFile line:\n%s", out.String())
 	}
-	for _, f := range []string{p.Binary(), p.Plist()} {
+	for _, f := range []string{p.Binary(), p.ServiceFile()} {
 		if _, err := os.Stat(f); err != nil {
 			t.Errorf("not installed: %v", err)
 		}
@@ -109,7 +112,7 @@ func TestInstallStatusUninstall(t *testing.T) {
 	if err := cmdUninstall(nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{p.Binary(), p.Plist()} {
+	for _, f := range []string{p.Binary(), p.ServiceFile()} {
 		if _, err := os.Stat(f); err == nil {
 			t.Errorf("%s still there after uninstall", f)
 		}
@@ -122,7 +125,7 @@ func TestInstallStatusUninstall(t *testing.T) {
 func TestInstallFailsWhenAgentDoesNotStart(t *testing.T) {
 	p := tempHome(t)
 	tu.GenKey(t, filepath.Join(p.Home, ".ssh"), "id_ed25519", "-t", "ed25519")
-	fakeLaunchctl(t)
+	fakeServiceManager(t)
 	var out bytes.Buffer
 	if err := cmdInstall(nil, &out); err == nil || !strings.Contains(err.Error(), "did not start") {
 		t.Errorf("%v", err)
@@ -131,7 +134,7 @@ func TestInstallFailsWhenAgentDoesNotStart(t *testing.T) {
 
 func TestStatusWithoutService(t *testing.T) {
 	tempHome(t)
-	fakeLaunchctl(t)
+	fakeServiceManager(t)
 	var out bytes.Buffer
 	if err := cmdStatus(nil, &out); err != nil || !strings.Contains(out.String(), "not loaded") {
 		t.Errorf("%v\n%s", err, out.String())

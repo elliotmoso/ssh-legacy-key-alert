@@ -14,8 +14,8 @@ import (
 func fakeLaunchctl(t *testing.T, bootstrapFailures int) *[]string {
 	t.Helper()
 	var calls []string
-	origCtl, origSleep := Launchctl, Sleep
-	Launchctl = func(args ...string) ([]byte, error) {
+	origExec, origSleep := Exec, Sleep
+	Exec = func(_ string, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		switch args[0] {
 		case "print":
@@ -29,13 +29,13 @@ func fakeLaunchctl(t *testing.T, bootstrapFailures int) *[]string {
 		return nil, nil
 	}
 	Sleep = func(time.Duration) {}
-	t.Cleanup(func() { Launchctl, Sleep = origCtl, origSleep })
+	t.Cleanup(func() { Exec, Sleep = origExec, origSleep })
 	return &calls
 }
 
 func TestStartRetriesBootstrap(t *testing.T) {
 	calls := fakeLaunchctl(t, 2)
-	if err := Start("/x.plist"); err != nil {
+	if err := Start(Paths{Home: "/h"}); err != nil {
 		t.Fatal(err)
 	}
 	bootstraps := 0
@@ -51,7 +51,7 @@ func TestStartRetriesBootstrap(t *testing.T) {
 
 func TestStartGivesUp(t *testing.T) {
 	fakeLaunchctl(t, 99)
-	if err := Start("/x.plist"); err == nil || !strings.Contains(err.Error(), "Input/output") {
+	if err := Start(Paths{Home: "/h"}); err == nil || !strings.Contains(err.Error(), "Input/output") {
 		t.Errorf("%v", err)
 	}
 }
@@ -61,15 +61,15 @@ func TestState(t *testing.T) {
 	if s := State(); s != "not loaded" {
 		t.Errorf("%q", s)
 	}
-	Launchctl = func(...string) ([]byte, error) { return []byte("{\n\tstate = running\n}"), nil }
+	Exec = func(string, ...string) ([]byte, error) { return []byte("{\n\tstate = running\n}"), nil }
 	if s := State(); s != "running" {
 		t.Errorf("%q", s)
 	}
-	Stop()
+	Stop(Paths{})
 }
 
 func TestRenderPlist(t *testing.T) {
-	out := RenderPlist([]string{"/a b/<x>&y", "run"}, "/log")
+	out := Render(Paths{Home: "/h"}, []string{"/a b/<x>&y", "run"})
 	if !strings.Contains(out, "<string>/a b/&lt;x&gt;&amp;y</string>") || !strings.Contains(out, Label) {
 		t.Errorf("%s", out)
 	}
@@ -89,11 +89,11 @@ func TestRenderPlist(t *testing.T) {
 func TestPaths(t *testing.T) {
 	p := Paths{Home: "/h"}
 	for got, want := range map[string]string{
-		p.Binary(): "/h/.local/bin/ssh-legacy-key-alert",
-		p.Socket(): "/h/.ssh/legacy-key-alert.sock",
-		p.Log():    "/h/Library/Logs/ssh-legacy-key-alert.log",
-		p.ErrLog(): "/h/Library/Logs/ssh-legacy-key-alert.err.log",
-		p.Plist():  "/h/Library/LaunchAgents/" + Label + ".plist",
+		p.Binary():      "/h/.local/bin/ssh-legacy-key-alert",
+		p.Socket():      "/h/.ssh/legacy-key-alert.sock",
+		p.Log():         "/h/Library/Logs/ssh-legacy-key-alert.log",
+		p.ErrLog():      "/h/Library/Logs/ssh-legacy-key-alert.err.log",
+		p.ServiceFile(): "/h/Library/LaunchAgents/" + Label + ".plist",
 	} {
 		if got != want {
 			t.Errorf("%q, want %q", got, want)

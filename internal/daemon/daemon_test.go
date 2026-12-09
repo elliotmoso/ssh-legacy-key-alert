@@ -104,12 +104,9 @@ func TestRunStopsOnSIGTERM(t *testing.T) {
 	}
 }
 
-// The macOS ssh-add loads a real key into the standalone agent, which then
-// signs with it and logs the use.
-func TestRunStandaloneWithRealSSHAdd(t *testing.T) {
-	if _, err := os.Stat("/usr/bin/ssh-add"); err != nil {
-		t.Skip("macOS ssh-add not available")
-	}
+// A real key is loaded into the standalone agent at start-up (by the macOS
+// ssh-add, or read directly on Linux); the agent then signs and logs the use.
+func TestRunStandaloneLoadsKeys(t *testing.T) {
 	dir := tu.ShortDir(t)
 	key := tu.GenKey(t, dir, "id_ed25519", "-t", "ed25519")
 	cfg := Config{
@@ -138,7 +135,7 @@ func TestRunStandaloneWithRealSSHAdd(t *testing.T) {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("ssh-add did not load the key into the standalone agent")
+			t.Fatal("the key was not loaded into the standalone agent")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

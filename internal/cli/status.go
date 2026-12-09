@@ -104,8 +104,8 @@ func cmdUninstall(_ []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	service.Stop()
-	for _, f := range []string{p.Plist(), p.Binary()} {
+	service.Stop(p)
+	for _, f := range []string{p.ServiceFile(), p.Binary()} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
