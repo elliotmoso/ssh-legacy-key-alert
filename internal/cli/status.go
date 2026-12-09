@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +9,11 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"sort"
-	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/notify"
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/service"
@@ -45,21 +45,26 @@ func cmdStatus(_ []string, out io.Writer) error {
 	return nil
 }
 
-// printAgentKeys lists the agent keys. A stuck agent must not hang status,
-// so ssh-add gets a few seconds.
+// printAgentKeys lists the agent keys. It asks the agent directly rather than
+// running ssh-add: the macOS ssh-add silently hides key types it does not know,
+// such as post-quantum ones. A stuck agent must not hang status, so the
+// connection gets a deadline.
 func printAgentKeys(out io.Writer, sock string) {
-	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/ssh-add", "-l")
-	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+sock)
-	keys, err := cmd.CombinedOutput()
+	c, err := net.DialTimeout("unix", sock, statusTimeout)
+	if err != nil {
+		fmt.Fprintf(out, "Could not list the agent keys: %v\n", err)
+		return
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(statusTimeout))
+	keys, err := agent.NewClient(c).List()
 	if err != nil {
 		fmt.Fprintf(out, "Could not list the agent keys: %v\n", err)
 		return
 	}
 	fmt.Fprintln(out, "Keys in the agent:")
-	for _, l := range strings.Split(strings.TrimSpace(string(keys)), "\n") {
-		fmt.Fprintln(out, "  "+l)
+	for _, k := range keys {
+		fmt.Fprintf(out, "  %s %s (%s)\n", ssh.FingerprintSHA256(k), k.Comment, k.Type())
 	}
 }
 

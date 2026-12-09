@@ -2,12 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/service"
 	tu "github.com/elliotmoso/ssh-legacy-key-alert/internal/testutil"
@@ -131,6 +135,43 @@ func TestStatusWithoutService(t *testing.T) {
 	var out bytes.Buffer
 	if err := cmdStatus(nil, &out); err != nil || !strings.Contains(out.String(), "not loaded") {
 		t.Errorf("%v\n%s", err, out.String())
+	}
+}
+
+// status asks the agent itself, so it also shows types ssh-add does not know.
+func TestPrintAgentKeysListsEveryType(t *testing.T) {
+	sock := filepath.Join(tu.ShortDir(t), "a.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	keyring := agent.NewKeyring()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Add(agent.AddedKey{PrivateKey: priv, Comment: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go agent.ServeAgent(keyring, c)
+		}
+	}()
+	var out bytes.Buffer
+	printAgentKeys(&out, sock)
+	if !strings.Contains(out.String(), "laptop (ssh-ed25519)") {
+		t.Errorf("%s", out.String())
+	}
+	out.Reset()
+	printAgentKeys(&out, filepath.Join(tu.ShortDir(t), "none.sock"))
+	if !strings.Contains(out.String(), "Could not list") {
+		t.Errorf("%s", out.String())
 	}
 }
 
