@@ -93,8 +93,12 @@ func ParseSignRequest(body []byte) (SignRequest, error) {
 
 // SessionBind is the host key that the ssh client binds to an agent
 // connection (OpenSSH 8.9 and later). Forwarding marks an agent-forwarding hop.
+// Signature is the server's signature of SessionID with HostKey: an agent
+// must verify it before trusting the bind.
 type SessionBind struct {
 	HostKey    []byte
+	SessionID  []byte
+	Signature  []byte
 	Forwarding bool
 }
 
@@ -105,19 +109,24 @@ func ParseSessionBind(body []byte) (*SessionBind, error) {
 	if err != nil || string(name) != SessionBindName {
 		return nil, err
 	}
-	hostKey, rest, err := ReadString(rest)
-	if err != nil {
-		return nil, err
-	}
-	for i := 0; i < 2; i++ { // session identifier and server signature
-		if _, rest, err = ReadString(rest); err != nil {
+	return ParseSessionBindContents(rest)
+}
+
+// ParseSessionBindContents parses what follows the extension name:
+// host key, session identifier, server signature and the forwarding flag.
+func ParseSessionBindContents(contents []byte) (*SessionBind, error) {
+	var fields [3][]byte
+	rest := contents
+	for i := range fields {
+		var err error
+		if fields[i], rest, err = ReadString(rest); err != nil {
 			return nil, err
 		}
 	}
 	if len(rest) < 1 {
 		return nil, ErrTruncated
 	}
-	return &SessionBind{HostKey: hostKey, Forwarding: rest[0] != 0}, nil
+	return &SessionBind{HostKey: fields[0], SessionID: fields[1], Signature: fields[2], Forwarding: rest[0] != 0}, nil
 }
 
 // UserFromSignData extracts the user name from SSH user-authentication data;

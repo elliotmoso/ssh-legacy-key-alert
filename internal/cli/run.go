@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -11,8 +10,8 @@ import (
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/service"
 )
 
-// cmdRun is what the LaunchAgent starts: it loads the keys into the real
-// agent (new ones first) and then serves the alert socket.
+// cmdRun is what the LaunchAgent starts: it serves the alert socket and loads
+// the keys (new ones first) into the agent that holds them.
 func cmdRun(args []string) error {
 	p, err := service.DefaultPaths()
 	if err != nil {
@@ -20,7 +19,8 @@ func cmdRun(args []string) error {
 	}
 	fl := flag.NewFlagSet("run", flag.ContinueOnError)
 	listen := fl.String("listen", p.Socket(), "socket to listen on")
-	upstream := fl.String("upstream", os.Getenv("SSH_AUTH_SOCK"), "socket of the real ssh-agent")
+	standalone := fl.Bool("standalone", false, "be the ssh-agent instead of fronting the macOS one")
+	upstream := fl.String("upstream", os.Getenv("SSH_AUTH_SOCK"), "socket of the real ssh-agent (proxy mode)")
 	newKeys := fl.String("new", "", "comma-separated private keys to load into the agent first")
 	legacy := fl.String("legacy", "", "comma-separated legacy private keys: loaded, and alerted on")
 	known := fl.String("known-hosts", filepath.Join(p.Home, ".ssh", "known_hosts"), "known_hosts file used to name servers")
@@ -30,13 +30,11 @@ func cmdRun(args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	if *upstream == "" {
-		return errors.New("no real agent: set -upstream or SSH_AUTH_SOCK")
-	}
-	legacyKeys := splitList(*legacy)
+	legacyKeys := keyList(*legacy)
+	var load []string
 	if !*noLoad {
-		daemon.LoadKeys(*upstream, append(splitList(*newKeys), legacyKeys...))
+		load = append(keyList(*newKeys), legacyKeys...)
 	}
-	return daemon.Run(daemon.Config{Listen: *listen, Upstream: *upstream, Legacy: legacyKeys,
-		KnownHosts: *known, LogPath: *logPath, Quiet: *quiet})
+	return daemon.Run(daemon.Config{Listen: *listen, Standalone: *standalone, Upstream: *upstream,
+		Load: load, Legacy: legacyKeys, KnownHosts: *known, LogPath: *logPath, Quiet: *quiet})
 }

@@ -13,11 +13,15 @@ var Version = "dev"
 const usageText = `ssh-legacy-key-alert: a macOS notification whenever a legacy SSH key is used.
 
 Usage:
-  ssh-legacy-key-alert install [-new keys] [-legacy keys]   set up the login service
+  ssh-legacy-key-alert install [-standalone] [-new keys] [-legacy keys]
+                                                           set up the login service
   ssh-legacy-key-alert status                              service state and where legacy keys are used
   ssh-legacy-key-alert uninstall                           remove the login service
   ssh-legacy-key-alert run [flags]                         run in the foreground (what the service does)
   ssh-legacy-key-alert version
+
+By default it is a proxy in front of the macOS ssh-agent; with -standalone it
+is the ssh-agent itself and keeps the keys in memory.
 
 Keys are comma-separated private key paths. By default install uses the id_*
 keys in ~/.ssh: Ed25519, ECDSA P-256 and RSA under 3072 bits count as legacy.
@@ -53,6 +57,16 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// keyList splits a comma-separated list of key paths and expands "~/": the
+// shell only expands the first one in "-legacy ~/.ssh/a,~/.ssh/b".
+func keyList(s string) []string {
+	out := splitList(s)
+	for i, p := range out {
+		out[i] = expandHome(p)
+	}
+	return out
 }
 
 func splitList(s string) []string {

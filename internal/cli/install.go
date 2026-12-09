@@ -20,12 +20,14 @@ type installPlan struct {
 	newKeys    []sshkeys.KeyInfo
 	legacyKeys []sshkeys.KeyInfo
 	skipped    []string
+	standalone bool
 }
 
 func cmdInstall(args []string, out io.Writer) error {
 	fl := flag.NewFlagSet("install", flag.ContinueOnError)
 	newKeys := fl.String("new", "", "comma-separated private keys to load first (default: non-legacy id_* keys in ~/.ssh)")
 	legacyKeys := fl.String("legacy", "", "comma-separated legacy private keys to watch (default: legacy id_* keys in ~/.ssh)")
+	standalone := fl.Bool("standalone", false, "be the ssh-agent instead of fronting the macOS one")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -41,6 +43,7 @@ func cmdInstall(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	plan.standalone = *standalone
 	printPlan(out, plan)
 	if err := install(p, plan, self, waitForSocket); err != nil {
 		return err
@@ -95,6 +98,11 @@ func pickKeys(found []sshkeys.KeyInfo, given []string, wantLegacy bool) ([]sshke
 }
 
 func printPlan(w io.Writer, plan installPlan) {
+	mode := "proxy in front of the macOS ssh-agent"
+	if plan.standalone {
+		mode = "standalone agent (the macOS ssh-agent is not used)"
+	}
+	fmt.Fprintf(w, "Mode: %s\n", mode)
 	fmt.Fprintln(w, "Keys loaded into the agent at login:")
 	for _, k := range plan.newKeys {
 		fmt.Fprintf(w, "  new     %-40s %s\n", k.Path, k.Desc)
@@ -118,6 +126,9 @@ func install(p service.Paths, plan installPlan, self string, ready func(string) 
 		return fmt.Errorf("copy binary: %w", err)
 	}
 	args := []string{p.Binary(), "run"}
+	if plan.standalone {
+		args = append(args, "-standalone")
+	}
 	if len(plan.newKeys) > 0 {
 		args = append(args, "-new", strings.Join(keyPaths(plan.newKeys), ","))
 	}

@@ -1,4 +1,4 @@
-package proxy
+package sockserve
 
 import (
 	"net"

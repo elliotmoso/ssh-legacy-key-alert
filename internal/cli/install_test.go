@@ -98,6 +98,32 @@ func TestInstallWritesServiceAndStartsIt(t *testing.T) {
 	}
 }
 
+func TestInstallStandaloneAddsFlag(t *testing.T) {
+	home := t.TempDir()
+	p := service.Paths{Home: home}
+	self := filepath.Join(t.TempDir(), "binary")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeLaunchctl(t)
+	plan := installPlan{legacyKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ed25519"}}, standalone: true}
+	if err := install(p, plan, self, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	plist, err := os.ReadFile(p.Plist())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(plist, []byte("<string>run</string>\n    <string>-standalone</string>")) {
+		t.Errorf("plist lacks -standalone:\n%s", plist)
+	}
+	var out bytes.Buffer
+	printPlan(&out, plan)
+	if !strings.Contains(out.String(), "standalone agent") {
+		t.Errorf("%s", out.String())
+	}
+}
+
 func TestLegacyIdentityLines(t *testing.T) {
 	home := t.TempDir()
 	cfg := filepath.Join(home, "config")
@@ -135,6 +161,9 @@ func TestPathHelpers(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	if got := splitList(" a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("%q", got)
+	}
+	if got := keyList(home + "/.ssh/a,~/.ssh/b"); len(got) != 2 || got[1] != home+"/.ssh/b" {
 		t.Errorf("%q", got)
 	}
 }

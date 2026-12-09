@@ -79,19 +79,34 @@ Legacy keys still in use (add your new key on these servers):
 Every use is logged as one JSON line in `~/Library/Logs/ssh-legacy-key-alert.log`.
 The same use alerts at most once a minute (`-quiet`).
 
+## Modes
+
+| | Proxy (default) | Standalone (`install -standalone`) |
+|---|---|---|
+| Who holds the keys | the macOS ssh-agent | this program, in memory |
+| Who signs | the macOS ssh-agent | this program ([x/crypto/ssh/agent](https://pkg.go.dev/golang.org/x/crypto/ssh/agent)) |
+| If the macOS agent restarts | keys are lost until the next login (or `launchctl kickstart`) | not affected |
+| session-bind checks | done by the macOS agent | done by this program, as OpenSSH does |
+
+In both modes the keys are loaded at login with the macOS `ssh-add`, so keys with a
+passphrase stored in the Keychain work. Switching mode is just running `install`
+again, with or without `-standalone`.
+
 ## How it works
 
-`ssh` talks to the alert socket instead of the real agent. The program forwards
-every message unchanged, one real-agent connection per client, and looks at two
-kinds of messages:
+`ssh` talks to the alert socket. In proxy mode the program forwards every message
+unchanged to the macOS agent, one connection per client; in standalone mode it
+answers them itself. Either way it looks at two kinds of messages:
 
-- **Signature requests.** When the real agent signs with a legacy key, the use is
-  logged and a notification is shown. Refused requests are ignored.
+- **Signature requests.** When a legacy key signs, the use is logged and a
+  notification is shown. Refused requests are ignored.
 - **`session-bind@openssh.com`.** OpenSSH 8.9 and later tell the agent which server
-  the connection is for. With agent forwarding (`ssh -A`), each hop is reported, so
-  the alert can say "forwarded from bastion". Names come from `~/.ssh/known_hosts`;
-  hashed entries are shown as a host-key fingerprint. Binds the real agent rejects
-  are ignored, so a compromised server cannot invent a destination.
+  the connection is for, signed by that server's host key. With agent forwarding
+  (`ssh -A`), each hop is reported, so the alert can say "forwarded from bastion".
+  Names come from `~/.ssh/known_hosts`; hashed entries are shown as a host-key
+  fingerprint. Binds whose signature does not verify are ignored, so a compromised
+  server cannot invent a destination. Like OpenSSH's agent, a connection takes at
+  most 16 binds and none after it is bound for authentication.
 
 Also recognised: certificates of a legacy key, and file signatures such as git
 commit signing ("signing for git").
@@ -105,9 +120,10 @@ client's user id is checked).
   `SO_PEERCRED`) would be welcome.
 - Keys that ssh reads from files are invisible to the agent, hence the
   `~/.ssh/config` step above.
-- If the macOS ssh-agent restarts, it forgets the keys. Run
+- In proxy mode, if the macOS ssh-agent restarts it forgets the keys. Run
   `launchctl kickstart -k gui/$(id -u)/io.github.elliotmoso.ssh-legacy-key-alert`
-  to load them again.
+  to load them again, or use standalone mode.
+- Standalone mode does not support FIDO security keys (`sk-*`).
 - Clients older than OpenSSH 8.9 do not say which server they connect to: the
   alert shows "unknown server".
 - The macOS ssh-agent cannot hold post-quantum (ML-DSA) keys; the installer skips them.
@@ -138,9 +154,12 @@ internal/
   agentproto/   SSH agent protocol: framing, sign requests, session-bind, certificates
   sshkeys/      legacy/new classification, key discovery, the legacy key set
   knownhosts/   host key → server name, from ~/.ssh/known_hosts
-  proxy/        the proxy between ssh and the real agent
+  watch/        is this signature a legacy key? describe where it was used
+  proxy/        proxy mode: forwards to the macOS agent
+  standalone/   standalone mode: an agent of its own, with session-bind checks
+  sockserve/    accepts connections and checks the client is the same user
   notify/       usage log and desktop notifications
-  daemon/       socket set-up, loading keys into the agent, serving until stopped
+  daemon/       socket set-up, loading keys, serving until stopped
   service/      install paths and the login service (LaunchAgent)
   cli/          install, status, uninstall and run commands
   testutil/     helpers shared by the tests (real keys via ssh-keygen, a fake agent)

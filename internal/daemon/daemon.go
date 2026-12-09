@@ -1,5 +1,6 @@
-// Package daemon runs the alert socket: it opens it safely, wires the proxy
-// to the log and the notifications, and serves until it is told to stop.
+// Package daemon runs the alert socket: it opens it safely, loads the keys,
+// wires the agent (proxy or standalone) to the log and the notifications,
+// and serves until it is told to stop.
 package daemon
 
 import (
@@ -16,14 +17,19 @@ import (
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/knownhosts"
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/notify"
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/proxy"
+	"github.com/elliotmoso/ssh-legacy-key-alert/internal/sockserve"
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/sshkeys"
+	"github.com/elliotmoso/ssh-legacy-key-alert/internal/standalone"
+	"github.com/elliotmoso/ssh-legacy-key-alert/internal/watch"
 )
 
 const shutdownGrace = 5 * time.Second
 
 type Config struct {
 	Listen     string // the alert socket
-	Upstream   string // the real agent
+	Standalone bool   // be the agent instead of fronting another one
+	Upstream   string // the real agent, in proxy mode
+	Load       []string
 	Legacy     []string
 	KnownHosts string
 	LogPath    string
@@ -32,7 +38,8 @@ type Config struct {
 
 // Agent is everything Setup prepares, ready to serve.
 type Agent struct {
-	Proxy    *proxy.Proxy
+	Server   *sockserve.Server
+	Watcher  *watch.Watcher
 	Listener net.Listener
 	LogFile  *os.File
 }
@@ -58,22 +65,39 @@ func Run(cfg Config) error {
 		case <-done:
 		}
 	}()
-	log.Printf("listening on %s, forwarding to %s, watching %d legacy keys", cfg.Listen, cfg.Upstream, len(a.Proxy.Legacy))
-	err = a.Proxy.Serve(a.Listener)
+	mode := "forwarding to " + cfg.Upstream
+	if cfg.Standalone {
+		mode = "standalone"
+	}
+	log.Printf("listening on %s, %s, watching %d legacy keys", cfg.Listen, mode, len(a.Watcher.Legacy))
+	served := make(chan error, 1)
+	go func() { served <- a.Server.Serve(a.Listener) }()
+	// In standalone mode the keys go into this agent, so load them once it serves.
+	LoadKeys(loadTarget(cfg), cfg.Load)
+	err = <-served
 	// Signatures in progress (a confirmation, a security-key touch) may finish.
-	if !a.Proxy.Wait(shutdownGrace) {
+	if !a.Server.Wait(shutdownGrace) {
 		log.Printf("connections still open after %v; closing them", shutdownGrace)
 	}
 	return err
 }
 
+func loadTarget(cfg Config) string {
+	if cfg.Standalone {
+		return cfg.Listen
+	}
+	return cfg.Upstream
+}
+
 // Setup validates the configuration and gets everything ready, without serving.
 func Setup(cfg Config) (*Agent, error) {
-	if cfg.Upstream == "" {
-		return nil, errors.New("no real agent: set -upstream or SSH_AUTH_SOCK")
-	}
-	if filepath.Clean(cfg.Upstream) == filepath.Clean(cfg.Listen) {
-		return nil, errors.New("-upstream is this same socket: that would be a loop")
+	if !cfg.Standalone {
+		if cfg.Upstream == "" {
+			return nil, errors.New("no real agent: set -upstream or SSH_AUTH_SOCK, or use -standalone")
+		}
+		if filepath.Clean(cfg.Upstream) == filepath.Clean(cfg.Listen) {
+			return nil, errors.New("-upstream is this same socket: that would be a loop")
+		}
 	}
 	legacy, err := sshkeys.LoadLegacy(cfg.Legacy)
 	if err != nil {
@@ -88,12 +112,15 @@ func Setup(cfg Config) (*Agent, error) {
 		logFile.Close()
 		return nil, err
 	}
-	if SameFile(cfg.Upstream, cfg.Listen) {
+	if !cfg.Standalone && SameFile(cfg.Upstream, cfg.Listen) {
 		l.Close()
 		logFile.Close()
 		return nil, errors.New("-upstream leads to this same socket: that would be a loop")
 	}
-	n := notify.New(logFile, cfg.Quiet)
-	p := &proxy.Proxy{Upstream: cfg.Upstream, Legacy: legacy, Hosts: knownhosts.New(cfg.KnownHosts), Report: n.Report}
-	return &Agent{Proxy: p, Listener: l, LogFile: logFile}, nil
+	w := &watch.Watcher{Legacy: legacy, Hosts: knownhosts.New(cfg.KnownHosts), Report: notify.New(logFile, cfg.Quiet).Report}
+	handle := (&proxy.Proxy{Upstream: cfg.Upstream, Watch: w}).Handle
+	if cfg.Standalone {
+		handle = standalone.New(w).Handle
+	}
+	return &Agent{Server: &sockserve.Server{Handle: handle}, Watcher: w, Listener: l, LogFile: logFile}, nil
 }

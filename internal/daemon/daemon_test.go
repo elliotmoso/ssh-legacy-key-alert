@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh/agent"
+
 	"github.com/elliotmoso/ssh-legacy-key-alert/internal/notify"
 	tu "github.com/elliotmoso/ssh-legacy-key-alert/internal/testutil"
 )
@@ -46,8 +48,8 @@ func TestSetupEndToEnd(t *testing.T) {
 	defer a.LogFile.Close()
 	defer a.Listener.Close()
 	events := make(chan notify.Event, 1)
-	a.Proxy.Report = func(e notify.Event) { events <- e }
-	go a.Proxy.Serve(a.Listener)
+	a.Watcher.Report = func(e notify.Event) { events <- e }
+	go a.Server.Serve(a.Listener)
 
 	tu.RoundTrip(t, tu.Dial(t, cfg.Listen), tu.SignMsg(old, tu.UserauthData("pi")))
 	select {
@@ -99,6 +101,55 @@ func TestRunStopsOnSIGTERM(t *testing.T) {
 	}
 	if _, err := os.Stat(cfg.Listen); err == nil {
 		t.Error("socket still on disk after stopping")
+	}
+}
+
+// The macOS ssh-add loads a real key into the standalone agent, which then
+// signs with it and logs the use.
+func TestRunStandaloneWithRealSSHAdd(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/ssh-add"); err != nil {
+		t.Skip("macOS ssh-add not available")
+	}
+	dir := tu.ShortDir(t)
+	key := tu.GenKey(t, dir, "id_ed25519", "-t", "ed25519")
+	cfg := Config{
+		Listen:     filepath.Join(dir, "a.sock"),
+		Standalone: true,
+		Load:       []string{key},
+		Legacy:     []string{key},
+		LogPath:    filepath.Join(dir, "use.log"),
+		Quiet:      time.Minute,
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(cfg) }()
+	t.Cleanup(func() {
+		syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		<-done
+	})
+
+	var client agent.ExtendedAgent
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if c, err := net.Dial("unix", cfg.Listen); err == nil {
+			defer c.Close()
+			client = agent.NewClient(c)
+			if keys, _ := client.List(); len(keys) == 1 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ssh-add did not load the key into the standalone agent")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	keys, _ := client.List()
+	if _, err := client.Sign(keys[0], tu.UserauthData("deploy")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	raw, err := os.ReadFile(cfg.LogPath)
+	if err != nil || !strings.Contains(string(raw), `"user":"deploy"`) {
+		t.Errorf("use not logged: %q %v", raw, err)
 	}
 }
 
