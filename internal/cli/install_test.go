@@ -1,0 +1,140 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/elliotmoso/ssh-legacy-key-alert/internal/service"
+	"github.com/elliotmoso/ssh-legacy-key-alert/internal/sshkeys"
+	tu "github.com/elliotmoso/ssh-legacy-key-alert/internal/testutil"
+)
+
+// fakeLaunchctl stands in for launchctl: "print" fails, as if nothing were loaded.
+func fakeLaunchctl(t *testing.T) {
+	t.Helper()
+	origCtl, origSleep := service.Launchctl, service.Sleep
+	service.Launchctl = func(args ...string) ([]byte, error) {
+		if args[0] == "print" {
+			return nil, errors.New("not found")
+		}
+		return nil, nil
+	}
+	service.Sleep = func(time.Duration) {}
+	t.Cleanup(func() { service.Launchctl, service.Sleep = origCtl, origSleep })
+}
+
+func TestPlanInstallDiscoversKeys(t *testing.T) {
+	ssh := t.TempDir()
+	tu.GenKey(t, ssh, "id_ed25519", "-t", "ed25519")
+	tu.GenKey(t, ssh, "id_rsa", "-t", "rsa", "-b", "2048")
+	tu.GenKey(t, ssh, "id_ecdsa", "-t", "ecdsa", "-b", "384")
+	plan, err := planInstall(ssh, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.newKeys) != 1 || filepath.Base(plan.newKeys[0].Path) != "id_ecdsa" {
+		t.Errorf("new %+v", plan.newKeys)
+	}
+	if len(plan.legacyKeys) != 2 {
+		t.Errorf("legacy %+v", plan.legacyKeys)
+	}
+}
+
+func TestPlanInstallFlagsAndErrors(t *testing.T) {
+	ssh := t.TempDir()
+	custom := tu.GenKey(t, ssh, "work_key", "-t", "ed25519")
+	tu.GenKey(t, ssh, "id_ecdsa", "-t", "ecdsa", "-b", "384")
+	plan, err := planInstall(ssh, nil, []string{custom + ".pub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.legacyKeys) != 1 || plan.legacyKeys[0].Path != custom {
+		t.Errorf("legacy %+v", plan.legacyKeys)
+	}
+	if _, err := planInstall(ssh, nil, nil); err == nil {
+		t.Error("no legacy id_* key: should fail")
+	}
+	if _, err := planInstall(ssh, nil, []string{filepath.Join(ssh, "missing")}); err == nil {
+		t.Error("missing key: should fail")
+	}
+}
+
+func TestInstallWritesServiceAndStartsIt(t *testing.T) {
+	home := t.TempDir()
+	p := service.Paths{Home: home}
+	self := filepath.Join(t.TempDir(), "binary")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plan := installPlan{
+		newKeys:    []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ecdsa"}},
+		legacyKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ed25519"}, {Path: home + "/.ssh/id_rsa"}},
+	}
+	fakeLaunchctl(t)
+	var readyFor string
+	if err := install(p, plan, self, func(s string) error { readyFor = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(p.Binary()); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("binary: %v %v", st, err)
+	}
+	plist, err := os.ReadFile(p.Plist())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"<string>run</string>", "<string>" + home + "/.ssh/id_ecdsa</string>",
+		"<string>" + home + "/.ssh/id_ed25519," + home + "/.ssh/id_rsa</string>"} {
+		if !bytes.Contains(plist, []byte(want)) {
+			t.Errorf("plist lacks %q", want)
+		}
+	}
+	if readyFor != p.Socket() {
+		t.Errorf("waited for %q", readyFor)
+	}
+}
+
+func TestLegacyIdentityLines(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, "config")
+	text := "Host *\n  IdentityFile ~/.ssh/id_rsa\n  IdentityFile \"~/.ssh/id_ecdsa\"\n  identityfile " + home + "/.ssh/id_ed25519\n"
+	if err := os.WriteFile(cfg, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := []sshkeys.KeyInfo{{Path: home + "/.ssh/id_rsa"}, {Path: home + "/.ssh/id_ed25519"}}
+	if got := legacyIdentityLines(cfg, legacy, home); len(got) != 2 {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestPrintNextSteps(t *testing.T) {
+	home := t.TempDir()
+	var out bytes.Buffer
+	printNextSteps(&out, service.Paths{Home: home}, installPlan{newKeys: []sshkeys.KeyInfo{{Path: home + "/.ssh/id_ecdsa"}}})
+	for _, want := range []string{"IdentityFile ~/.ssh/id_ecdsa", "IdentityAgent ~/.ssh/legacy-key-alert.sock"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestPathHelpers(t *testing.T) {
+	home := "/Users/someone"
+	if got := tildePath(home, home+"/.ssh/id_ecdsa"); got != "~/.ssh/id_ecdsa" {
+		t.Errorf("%q", got)
+	}
+	if got := tildePath(home, "/etc/x"); got != "/etc/x" {
+		t.Errorf("%q", got)
+	}
+	t.Setenv("HOME", home)
+	if got := expandHome("~/.ssh/k"); got != home+"/.ssh/k" {
+		t.Errorf("%q", got)
+	}
+	if got := splitList(" a, ,b,"); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("%q", got)
+	}
+}

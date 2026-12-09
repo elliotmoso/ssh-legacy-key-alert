@@ -124,9 +124,30 @@ Then remove the `IdentityAgent` line from `~/.ssh/config`.
 
 ```sh
 go test -race ./...
-go build -o ssh-legacy-key-alert .
+go build -o ssh-legacy-key-alert ./cmd/ssh-legacy-key-alert
 ./ssh-legacy-key-alert install
 ```
+
+Releases are built with `scripts/release.sh vX.Y.Z`.
+
+## Project layout
+
+```
+cmd/ssh-legacy-key-alert/  entry point
+internal/
+  agentproto/   SSH agent protocol: framing, sign requests, session-bind, certificates
+  sshkeys/      legacy/new classification, key discovery, the legacy key set
+  knownhosts/   host key → server name, from ~/.ssh/known_hosts
+  proxy/        the proxy between ssh and the real agent
+  notify/       usage log and desktop notifications
+  daemon/       socket set-up, loading keys into the agent, serving until stopped
+  service/      install paths and the login service (LaunchAgent)
+  cli/          install, status, uninstall and run commands
+  testutil/     helpers shared by the tests (real keys via ssh-keygen, a fake agent)
+```
+
+Platform-specific code lives in `*_darwin.go` files; a Linux port would add
+`*_linux.go` counterparts (systemd user service, `notify-send`, `SO_PEERCRED`).
 
 ## License
 

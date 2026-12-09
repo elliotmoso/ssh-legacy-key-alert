@@ -9,8 +9,8 @@ go test -race ./...
 rm -rf dist && mkdir dist
 for arch in arm64 amd64; do
   GOOS=darwin GOARCH="$arch" CGO_ENABLED=0 \
-    go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
-    -o "dist/ssh-legacy-key-alert-darwin-$arch" .
+    go build -trimpath -ldflags "-s -w -X github.com/elliotmoso/ssh-legacy-key-alert/internal/cli.Version=$VERSION" \
+    -o "dist/ssh-legacy-key-alert-darwin-$arch" ./cmd/ssh-legacy-key-alert
 done
 (cd dist && shasum -a 256 ssh-legacy-key-alert-darwin-* > checksums.txt)
 cat dist/checksums.txt
