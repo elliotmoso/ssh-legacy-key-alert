@@ -1,0 +1,133 @@
+# ssh-legacy-key-alert
+
+A macOS notification every time one of your **legacy SSH keys** is used, with the
+server it was used on.
+
+Moving to new SSH keys is easy; finding every server that still only accepts the
+old one is not. Keep the old key working, install this, and let it tell you where
+it is still needed:
+
+> **Legacy SSH key in use**
+> id_ed25519 (ssh-ed25519) → deploy@web1.example.com
+
+## Why
+
+In December 2026 the NSA asked operators to inventory, and move away from, elliptic
+curves other than P-384 and P-521, including EdDSA. No practical break of Ed25519
+or P-256 has been published, but replacing them is a sensible precaution, and RSA
+keys under 3072 bits are overdue anyway. This tool helps with the migration; it
+does not add any cryptography of its own.
+
+By default these count as **legacy**: Ed25519, ECDSA P-256 and RSA under 3072 bits.
+ECDSA P-384, P-521 and RSA of 3072 bits or more count as **new**.
+
+## Install
+
+macOS only (Apple Silicon and Intel).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/elliotmoso/ssh-legacy-key-alert/main/install.sh | sh
+```
+
+The script downloads the latest release, checks its SHA-256 and runs
+`ssh-legacy-key-alert install`, which:
+
+1. finds your `id_*` keys in `~/.ssh` and sorts them into new and legacy;
+2. copies itself to `~/.local/bin/ssh-legacy-key-alert`;
+3. adds a LaunchAgent that, at every login, loads your keys into the macOS
+   ssh-agent (new ones first) and starts the alert socket in front of it;
+4. prints the two changes to make in `~/.ssh/config`. It never edits that file.
+
+To choose the keys yourself:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/elliotmoso/ssh-legacy-key-alert/main/install.sh \
+  | sh -s -- -new ~/.ssh/id_ecdsa_p384 -legacy ~/.ssh/id_ed25519,~/.ssh/id_rsa
+```
+
+Then edit `~/.ssh/config` as the installer says:
+
+```
+Host *
+  IdentityFile ~/.ssh/id_ecdsa_p384
+  IdentityAgent ~/.ssh/legacy-key-alert.sock
+```
+
+and **remove the `IdentityFile` lines of the legacy keys**. That step matters: ssh
+signs with a key file by itself, without asking any agent, so the alert only sees
+legacy keys that are offered through the agent. Since ssh tries the keys listed in
+`IdentityFile` first, your new key is always offered before a legacy one, and an
+alert means the server really did not accept the new key.
+
+## Use
+
+```sh
+ssh-legacy-key-alert status
+```
+
+```
+Service: running
+Socket:  /Users/you/.ssh/legacy-key-alert.sock (answering)
+Keys in the agent:
+  384 SHA256:… you@laptop (ECDSA)
+  256 SHA256:… you@laptop (ED25519)
+Legacy keys still in use (add your new key on these servers):
+     12  id_ed25519 (ssh-ed25519)  deploy@web1.example.com
+      3  id_ed25519 (ssh-ed25519)  root@db2.example.com (forwarded from bastion)
+```
+
+Every use is logged as one JSON line in `~/Library/Logs/ssh-legacy-key-alert.log`.
+The same use alerts at most once a minute (`-quiet`).
+
+## How it works
+
+`ssh` talks to the alert socket instead of the real agent. The program forwards
+every message unchanged, one real-agent connection per client, and looks at two
+kinds of messages:
+
+- **Signature requests.** When the real agent signs with a legacy key, the use is
+  logged and a notification is shown. Refused requests are ignored.
+- **`session-bind@openssh.com`.** OpenSSH 8.9 and later tell the agent which server
+  the connection is for. With agent forwarding (`ssh -A`), each hop is reported, so
+  the alert can say "forwarded from bastion". Names come from `~/.ssh/known_hosts`;
+  hashed entries are shown as a host-key fingerprint. Binds the real agent rejects
+  are ignored, so a compromised server cannot invent a destination.
+
+Also recognised: certificates of a legacy key, and file signatures such as git
+commit signing ("signing for git").
+
+The socket is only usable by your user (it is created with mode 0700 and every
+client's user id is checked).
+
+## Limitations
+
+- **macOS only** for now. Linux support (systemd user service, `notify-send`,
+  `SO_PEERCRED`) would be welcome.
+- Keys that ssh reads from files are invisible to the agent, hence the
+  `~/.ssh/config` step above.
+- If the macOS ssh-agent restarts, it forgets the keys. Run
+  `launchctl kickstart -k gui/$(id -u)/io.github.elliotmoso.ssh-legacy-key-alert`
+  to load them again.
+- Clients older than OpenSSH 8.9 do not say which server they connect to: the
+  alert shows "unknown server".
+- The macOS ssh-agent cannot hold post-quantum (ML-DSA) keys; the installer skips them.
+
+## Uninstall
+
+```sh
+ssh-legacy-key-alert uninstall
+```
+
+Then remove the `IdentityAgent` line from `~/.ssh/config`.
+
+## Build from source
+
+```sh
+go test -race ./...
+go build -o ssh-legacy-key-alert .
+./ssh-legacy-key-alert install
+```
+
+## License
+
+MIT
